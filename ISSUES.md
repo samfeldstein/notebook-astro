@@ -1,5 +1,7 @@
 # Issues
 
+**Archived (2026-12-13).** The site is retired and stays live only so old links work. No further work is planned. The open items below are left as a record; none is scheduled.
+
 ## Status (2026-11-16, session 1, pushed)
 
 The site is mostly retired: Sam's notes moved to the private `notes` project. It stays live so old links work. The home page now says so in a callout, and the RSS pitch is gone (the feed itself still works).
@@ -7,7 +9,7 @@ The site is mostly retired: Sam's notes moved to the private `notes` project. It
 - Done this session: `public/robots.txt` with the `Sitemap:` line (weekly live-check finding), and the home page callout.
 - **Next (Claude):** only the open items below, all low priority. Robots came back clean in the 2026-11-23 weekly live check; tracker task `live-notebook-20261116` closed 2026-11-25.
 - **Waiting on Sam:** nothing.
-- **Checkout:** switched to `main` on 2026-11-25. The old side branch `claude/epic-brown-55cc9p` is still there, diverged from its remote (ahead 7, behind 7), and holds copies of commits already on `main` plus two stray ISSUES commits from 2026-11-25 (their content is now here). Whether it holds anything else not on `main` is unchecked; don't push it.
+- **Checkout:** switched to `main` on 2026-11-25. The old side branch `claude/epic-brown-55cc9p` holds nothing unique (checked 2026-12-13 with `git cherry`): five commits are copies of ones on `main`, and the other two only edit ISSUES.md, whose lines are already here. Its remote copy is fully on `main` too. Safe to delete; not deleted. Don't push it.
 - **Sandbox limits:** Astro telemetry fails to write outside the sandbox, so build with `ASTRO_TELEMETRY_DISABLED=1`. Headless Chrome is blocked, so the callout wasn't seen rendered.
 
 ## Site review (2026-10-13)
@@ -26,15 +28,15 @@ Known problems and small cleanups found during a site review on 2026-10-13.
 
 See [docs/performance-audit-2026-10.md](docs/performance-audit-2026-10.md) for context.
 
-- [ ] **Verify the live headers and redirects.** The audit environment couldn't reach the live site. In DevTools, check that:
+- [ ] **Verify the live headers and redirects.** Not done (needs the live site). The audit environment couldn't reach the live site. In DevTools, check that:
   - `/fonts/noto-serif.v2.woff2` returns `Cache-Control: public, max-age=31536000, immutable`.
   - `/sw.js` returns `no-cache`.
   - Clicking around produces no 307 redirects.
   - `/feed.xml` lists 50 items.
-- [ ] **Note list styles never apply.** [src/styles/layouts/_note.scss](src/styles/layouts/_note.scss) is scoped to `.body`, but nothing uses that class; notes use `#body`. Change the selector to `#body` and check that the list spacing looks right, or delete the rules.
-- [ ] **Letter print font isn't loaded.** [src/styles/layouts/_letter.scss](src/styles/layouts/_letter.scss) sets `'EB Garamond'`, which the site never loads, so printed letters use a fallback. Load the font or remove the declaration.
+- [x] **Note list styles never apply.** [src/styles/layouts/_note.scss](src/styles/layouts/_note.scss) is scoped to `.body`, but nothing uses that class; notes use `#body`. Change the selector to `#body` and check that the list spacing looks right, or delete the rules. Done 2026-12-13: the selector is now `#body`, so note lists get a 0.5em gap (build checked; not seen rendered).
+- [x] **Letter print font isn't loaded.** [src/styles/layouts/_letter.scss](src/styles/layouts/_letter.scss) sets `'EB Garamond'`, which the site never loads, so printed letters use a fallback. Load the font or remove the declaration. Done 2026-12-13: declaration removed; printed letters use the site font.
 - [x] **Duplicate paragraph rule.** The mobile `main p { text-align: justify; hyphens: auto; }` in [src/components/Main.astro](src/components/Main.astro) repeats the global `p` rule in [src/styles/global.scss](src/styles/global.scss). Delete it.
-- [ ] **List bullet isn't in the font.** The ⟡ bullet (U+27E1) in [src/styles/global.scss](src/styles/global.scss) isn't in Noto Serif, so it renders in a system font. Pick a bullet Noto Serif has, or accept the mismatch.
+- [x] **List bullet isn't in the font.** The ⟡ bullet (U+27E1) in [src/styles/global.scss](src/styles/global.scss) isn't in Noto Serif, so it renders in a system font. Pick a bullet Noto Serif has, or accept the mismatch. Done 2026-12-13: now `•` (U+2022), which the subset font has; it has no diamond-shaped glyph (checked the font's character map).
 - [x] **Single-use MDX components load on every note.** GoogleSearch and Math are in the global component map ([src/components/global.js](src/components/global.js)), so their CSS ships on all note pages. Import them only in the notes that use them (`woodworking-resources`, `multiplication-principle`). This saves under 1 KB per page.
 - [x] **Sitemap has no `lastmod`.** Use the `serialize` option of `@astrojs/sitemap` in [astro.config.mjs](astro.config.mjs) to add each note's `updated` or `created` date.
 - [ ] **Pagefind Default UI is legacy.** Pagefind 1.5 recommends its Component UI. Consider migrating [src/components/Search.astro](src/components/Search.astro), which would also shrink the 120 KB `pagefind-ui.js`.
