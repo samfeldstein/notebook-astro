@@ -8,7 +8,8 @@
     "build": "node scripts/generate-sw.js && astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "sync:readwise": "node scripts/sync-readwise.mjs"
+    "sync:readwise": "node scripts/sync-readwise.mjs",
+    "prepare": "[ -n \"$NETLIFY$WORKERS_CI$CF_PAGES\" ] || { for d in \"$STATIC_SITE_STACK\" ~/.claude/skills/static-site-stack ~/.claude/plugins/synced/*/sams-skills/static-site-stack; do [ -f \"$d/scripts/install-hooks.sh\" ] && { sh \"$d/scripts/install-hooks.sh\"; exit 0; }; done; echo 'prepare: static-site-stack skill not found (or too old to have scripts/install-hooks.sh), so git hooks are off; set STATIC_SITE_STACK to its folder and run npm install' >&2; }"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.2",
