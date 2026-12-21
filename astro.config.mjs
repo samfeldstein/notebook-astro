@@ -71,6 +71,9 @@ export default defineConfig({
 
   integrations: [
     sitemap({
+      // Letters are gitignored and private, and check.mjs skips them
+      // (skipPages in site.config.json), so keep them out of the sitemap.
+      filter: (page) => !new URL(page).pathname.startsWith('/letters/'),
       serialize(item) {
         const date = noteDates.get(new URL(item.url).pathname)
         if (date) item.lastmod = date.toISOString()

@@ -9,11 +9,19 @@
       (pages in "noSitemap" or marked noindex are exempt)
     - every internal href, src, srcset, poster and form action, and the
       og:image, og:url and twitter:image tags, point at a file that exists
-      (a full URL on "siteUrl" counts as internal)
+      (a full URL on "siteUrl" counts as internal), and so does each *-url
+      attribute on an Astro <astro-island> (component-url, renderer-url, ...)
+    - every static import in a page's module scripts (inline ones included),
+      its island files, and the modules they import names a file that exists
     - for, popovertarget, list, headers and the aria-* id references name ids
       that exist on the same page, and so does every href="#id"
     - each Sitemap: line in robots.txt points at a file that exists
-    - the sitemap lists exactly the pages that should be indexed
+    - the sitemap lists exactly the pages that should be indexed: sitemap.xml,
+      or if there is none, the files sitemap-index.xml lists (Astro's
+      @astrojs/sitemap), each of which must exist. URLs are compared as URLs,
+      so the home page matches with or without its slash, but /about and
+      /about/ are different pages, as in the canonical rule. An index inside
+      an index isn't followed, so its pages fail as missing
     - each key fact in "facts" reads the same everywhere it appears
 
   With these site.config.json keys it also checks (see
@@ -27,11 +35,15 @@
     - "contrast": { "file", "pairs" }: text and background color pairs meet
       their WCAG minimum, read from the custom properties in that CSS file
     - "sizeBudgetKB": { "default", "/path/" }: each page's gzipped HTML plus the
-      same-site CSS and JS it links stays within its budget
+      same-site CSS and JS it loads stays within its budget: linked
+      stylesheets, every <script src>, every island's files (whatever its
+      client:* directive), and the modules all of those import statically,
+      each file counted once. Dynamic import() isn't counted
 
   Other keys:
     - "built": true: the root is a build's output (Astro and similar), so
-      there is no sync step to check
+      there is no sync step to check; with "siteUrl" set and no sitemap in
+      the build, it warns
     - "skipPages": [...]: pages not checked at all (a CMS admin app, or a
       folder ending in "/" that is built locally but never deployed)
     - "known": [{ "page", "match", "why" }]: a failure on that exact page (or
@@ -122,6 +134,26 @@ function resolveUrl(url, page, config) {
   if (clean.endsWith("/") || (existsSync(target) && statSync(target).isDirectory())) target = join(target, "index.html");
   else if (!existsSync(target) && existsSync(target + ".html")) target += ".html";
   return existsSync(target) ? target : null;
+}
+
+/**
+ * The specifiers of a module's static imports and re-exports (import "x", import { a } from "x",
+ * export * from "x"), in order. Dynamic import("x") is left out. Reads minified code too. Comments
+ * are stripped by pattern, so a string holding "/*" or "//" can hide imports after it, and an import
+ * written inside a string after a ";" or "}" can match by mistake. Bundlers put imports first.
+ */
+export function moduleImports(code) {
+  const text = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+  return [...text.matchAll(/(?:^|[;}\s])(?:import|export)\s*(?:[\w$*{},\s]*?\bfrom\s*)?(["'])([^"'\n]+)\1/g)].map((m) => m[2]);
+}
+
+/** The file a module specifier names, exactly (browsers don't add index.html or .html), or null. Bare and off-site specifiers return undefined. */
+function resolveModule(spec, fromFile, config) {
+  const local = toLocal(spec, config);
+  if (!/^\.{0,2}\//.test(local) || local.startsWith("//")) return undefined;
+  const clean = safeDecode(local.split(/[?#]/)[0]);
+  const target = normalize(clean.startsWith("/") ? join(config.rootDir, clean.slice(1)) : join(dirname(fromFile), clean));
+  return target.startsWith(config.rootDir) && existsSync(target) && statSync(target).isFile() ? target : null;
 }
 
 /**
@@ -285,6 +317,14 @@ export function contrastProblems(cssText, pairs) {
   return { problems, warnings };
 }
 
+/** The <loc> values inside each <url> or <sitemap> element of a sitemap file, with CDATA and entities read. */
+function xmlLocs(xml, element) {
+  const entities = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+  return [...xml.matchAll(new RegExp(`<${element}\\b[^>]*>[\\s\\S]*?<loc>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*))\\s*<\\/loc>`, "g"))].map((m) =>
+    m[1] !== undefined ? m[1].trim() : m[2].trim().replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => entities[e]),
+  );
+}
+
 const ID_REFERENCES = ["for", "aria-labelledby", "aria-describedby", "aria-controls", "aria-owns", "aria-activedescendant", "aria-errormessage", "popovertarget", "list", "headers"];
 
 /** Every .js file under a folder, recursively. */
@@ -393,6 +433,26 @@ export function check(config, { listFacts = false, warnings } = {}) {
   const allowed = config.allowedHosts ? [...config.allowedHosts.map((h) => h.toLowerCase()), ...(siteHost ? [siteHost] : [])] : null;
   const loadedJs = new Set();
   const loadedCss = new Set();
+  // Per run: each JS file's imports and each file's gzipped size, read once; missing imports reported once.
+  const importsCache = new Map();
+  const gzCache = new Map();
+  const reported = new Set();
+  const relOf = (file) => file.slice(config.rootDir.length + 1);
+  /** Adds a module file and everything it imports statically to `set` (which also stops import loops). */
+  const addModule = (file, set) => {
+    if (set.has(file)) return;
+    set.add(file);
+    if (!importsCache.has(file)) importsCache.set(file, moduleImports(readFileSync(file, "utf8")));
+    for (const spec of importsCache.get(file)) {
+      const target = resolveModule(spec, file, config);
+      if (target) addModule(target, set);
+      else if (target === null) {
+        const line = `${relOf(file)}: imports ${spec}, which doesn't exist`;
+        if (!reported.has(line)) problems.push(line);
+        reported.add(line);
+      }
+    }
+  };
 
   for (const page of pages) {
     const html = raw.get(page.file);
@@ -432,6 +492,16 @@ export function check(config, { listFacts = false, warnings } = {}) {
     for (const a of tags(clean, "meta")) {
       const key = (a.property ?? a.name ?? "").toLowerCase();
       if (/^(og:image|og:url|twitter:image)$/.test(key) && a.content) urls.push([`<meta ${key}>`, a.content, "meta"]);
+    }
+    // Astro islands load their component, renderer and other files from *-url attributes.
+    const islandUrls = [];
+    for (const a of tags(clean, "astro-island")) {
+      for (const [name, value] of Object.entries(a)) {
+        if (name.endsWith("-url") && value) {
+          urls.push([`<astro-island ${name}>`, value, "astro-island"]);
+          islandUrls.push(value);
+        }
+      }
     }
     for (const [label, url] of urls) {
       const local = toLocal(url, config);
@@ -492,21 +562,43 @@ export function check(config, { listFacts = false, warnings } = {}) {
       }
     }
 
-    // Size budget
+    // Page weight: linked stylesheets, every script, every island file, and the modules they import statically.
+    const pageFiles = new Set();
+    const fileOf = (url) => {
+      const local = toLocal(url, config);
+      return (isInternal(local) && resolveUrl(local, page, config)) || null;
+    };
+    for (const a of tags(clean, "link")) if ((a.rel ?? "").toLowerCase().split(/\s+/).includes("stylesheet") && a.href) pageFiles.add(fileOf(a.href));
+    for (const { a, body } of scripts) {
+      const module = a.type?.trim().toLowerCase() === "module";
+      if (a.src !== undefined) {
+        const file = fileOf(a.src);
+        if (file && module) addModule(file, pageFiles);
+        else pageFiles.add(file);
+      } else if (module) {
+        for (const spec of moduleImports(body)) {
+          const target = resolveModule(spec, page.file, config);
+          if (target) addModule(target, pageFiles);
+          else if (target === null) fail(page.rel, `inline <script type="module"> imports ${spec}, which doesn't exist`);
+        }
+      }
+    }
+    for (const url of islandUrls) {
+      const file = fileOf(url);
+      if (file) addModule(file, pageFiles);
+    }
+    pageFiles.delete(null);
+
     const budgets = config.sizeBudgetKB;
     const limitKB = budgets?.[page.path] ?? budgets?.default;
     if (limitKB) {
       const gz = (buf) => gzipSync(buf, { level: 9 }).length;
       let total = gz(Buffer.from(html));
-      const files = new Set();
-      for (const a of tags(clean, "link")) if ((a.rel ?? "").toLowerCase().split(/\s+/).includes("stylesheet") && a.href) files.add(a.href);
-      for (const { a } of scripts) if (a.src) files.add(a.src);
-      for (const url of files) {
-        const local = toLocal(url, config);
-        const file = isInternal(local) && resolveUrl(local, page, config);
-        if (file) total += gz(readFileSync(file));
+      for (const file of pageFiles) {
+        if (!gzCache.has(file)) gzCache.set(file, gz(readFileSync(file)));
+        total += gzCache.get(file);
       }
-      if (total > limitKB * 1024) fail(page.rel, `${(total / 1024).toFixed(1)} KB gzipped (HTML + linked CSS and JS) is over its ${limitKB} KB budget in site.config.json "sizeBudgetKB"`);
+      if (total > limitKB * 1024) fail(page.rel, `${(total / 1024).toFixed(1)} KB gzipped (HTML + CSS, scripts, islands and their imports) is over its ${limitKB} KB budget in site.config.json "sizeBudgetKB"`);
     }
   }
 
@@ -541,13 +633,38 @@ export function check(config, { listFacts = false, warnings } = {}) {
     }
   }
 
+  // Sitemap: sitemap.xml, or else the sitemap-index.xml Astro writes and the files it lists
   if (config.siteUrl) {
-    const file = join(config.rootDir, "sitemap.xml");
-    if (existsSync(file)) {
-      const listed = new Set([...readFileSync(file, "utf8").matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim()));
-      const wanted = new Set(sitemapPages(pages, config, (p) => raw.get(p.file)).map((p) => config.siteUrl + p.path));
-      for (const url of wanted) if (!listed.has(url)) fail("sitemap.xml", `missing ${url}`);
-      for (const url of listed) if (!wanted.has(url)) fail("sitemap.xml", `lists ${url}, which isn't a page that should be indexed`);
+    const norm = (u) => {
+      try {
+        return new URL(u).href;
+      } catch {
+        return u;
+      }
+    };
+    const plain = join(config.rootDir, "sitemap.xml");
+    const index = join(config.rootDir, "sitemap-index.xml");
+    let label = null;
+    const sources = [];
+    if (existsSync(plain)) {
+      label = "sitemap.xml";
+      sources.push(plain);
+    } else if (existsSync(index)) {
+      label = "sitemap-index.xml";
+      for (const loc of xmlLocs(readFileSync(index, "utf8"), "sitemap")) {
+        const local = toLocal(loc, config);
+        const file = isInternal(local) && resolveUrl(local, { file: index }, config);
+        if (!isInternal(local)) fail(label, `lists ${loc}, which isn't on ${config.siteUrl}`);
+        else if (!file) fail(label, `lists ${loc}, which doesn't exist`);
+        else sources.push(file);
+      }
+    } else if (config.built) warn("no sitemap.xml or sitemap-index.xml in the build; add @astrojs/sitemap (or have the build write one)");
+    if (label) {
+      const listed = new Map();
+      for (const file of sources) for (const loc of xmlLocs(readFileSync(file, "utf8"), "url")) if (!listed.has(norm(loc))) listed.set(norm(loc), { loc, where: relOf(file) });
+      const wanted = new Set(sitemapPages(pages, config, (p) => raw.get(p.file)).map((p) => norm(config.siteUrl + p.path)));
+      for (const url of wanted) if (!listed.has(url)) fail(label, `missing ${safeDecode(url)}`);
+      for (const [url, { loc, where }] of listed) if (!wanted.has(url)) fail(where, `lists ${loc}, which isn't a page that should be indexed`);
     }
   }
 
