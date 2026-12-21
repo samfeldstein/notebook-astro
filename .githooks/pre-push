@@ -2,9 +2,42 @@
 # Blocks a push when the site's checks fail (static-site-stack skill).
 # Turn it on once per clone: git config core.hooksPath .githooks
 #
-# npm run build ends with node check.mjs and the tests (the postbuild script),
-# so Cloudflare's build runs the same gate on every push. It builds the working
-# tree, so commit first. Skip it only in an emergency: git push --no-verify
+# It builds the site, then runs the static-site-stack skill's own check.mjs
+# (not a copy) from the repo root, so a fix to the skill reaches this site at
+# once. It finds the skill at $STATIC_SITE_STACK (an absolute path) if set,
+# else ~/.claude/skills/static-site-stack, else a cloud session's synced
+# plugin, and refuses a copy older than this hook. Cloudflare's build can't
+# reach the skill (its repo is private), so this hook is the only gate: a
+# --no-verify push deploys unchecked. It builds the working tree, so commit
+# first. Skip it only in an emergency: git push --no-verify
 set -e
 cd "$(git rev-parse --show-toplevel)"
+# Find the skill. A copy without the marker line is older than this hook.
+marker='^// site-root: cwd'
+skill= old=
+if [ -n "${STATIC_SITE_STACK:-}" ]; then
+  if [ ! -f "$STATIC_SITE_STACK/scripts/check.mjs" ]; then
+    echo "pre-push: STATIC_SITE_STACK is set to $STATIC_SITE_STACK, which has no scripts/check.mjs" >&2
+    exit 1
+  fi
+  if grep -q "$marker" "$STATIC_SITE_STACK/scripts/check.mjs"; then skill=$STATIC_SITE_STACK; else old=$STATIC_SITE_STACK; fi
+else
+  for d in "$HOME/.claude/skills/static-site-stack" "$HOME"/.claude/plugins/synced/*/sams-skills/static-site-stack; do
+    [ -f "$d/scripts/check.mjs" ] || continue
+    if grep -q "$marker" "$d/scripts/check.mjs"; then skill=$d; break; fi
+    [ -n "$old" ] || old=$d
+  done
+fi
+if [ -z "$skill" ]; then
+  if [ -n "$old" ]; then
+    echo "pre-push: the static-site-stack skill at $old is older than this hook (its check.mjs reads settings from its own folder, not the site's). Update it (git pull there), or set STATIC_SITE_STACK to an up-to-date copy of the skill's folder." >&2
+  else
+    echo "pre-push: can't find the static-site-stack skill. Looked in ~/.claude/skills/static-site-stack and ~/.claude/plugins/synced/*/sams-skills/static-site-stack. Set STATIC_SITE_STACK to the skill's folder (such as <claude-skills clone>/static-site-stack)." >&2
+  fi
+  exit 1
+fi
+echo "pre-push: checking with $skill/scripts/check.mjs" >&2
+
 ASTRO_TELEMETRY_DISABLED=1 npm run build
+node "$skill/scripts/check.mjs"
+if ls test/*.test.mjs >/dev/null 2>&1; then node --test test/*.test.mjs; fi
