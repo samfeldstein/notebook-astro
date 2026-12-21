@@ -113,12 +113,6 @@ npm run preview
 
 Pushes are checked by `.githooks/pre-push` (turn it on once per clone: `git config core.hooksPath .githooks`). It builds the site, then runs `check.mjs` from my `static-site-stack` skill, configured in `site.config.json`: the site keeps no copy, so a fix to the skill reaches this site on its next push. It reads `dist/` and fails on broken internal links, missing titles, descriptions, or canonical links, dangling `aria-*` ids, and scripts from other hosts. The hook finds the skill at `$STATIC_SITE_STACK` (an absolute path) if set, else `~/.claude/skills/static-site-stack`, else a cloud session's synced plugin copy, and refuses a copy older than the hook; keep `~/.claude/skills` pulled and on `main`. To run the checks by hand: `sh .githooks/pre-push </dev/null`. Cloudflare's build (`npm run build`) can't reach the skill, so it doesn't run the check: the hook is the only gate, and a `git push --no-verify` deploys unchecked. Faults that are fine for now (links to private notes, Pagefind's script) are listed under `known` in `site.config.json` and print as warnings. Gitignored pages (`letters/`) are skipped, because they never reach Cloudflare, and the sitemap's `filter` in `astro.config.mjs` leaves them out of the sitemap so a local build passes too.
 
-A pre-push hook runs the same build before anything is sent. Turn it on once per clone:
-
-```bash
-git config core.hooksPath .githooks
-```
-
 ## Reuse
 
 The code is here to learn from and borrow. The writing is mine, so please don't republish the notes as your own.
