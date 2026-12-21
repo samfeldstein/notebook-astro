@@ -7,7 +7,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { check, contrastProblems, contrastRatio, hostProblems, inHostBuild, openChecks, parseColor, scriptProblems } from "../check.mjs";
+import { gzipSync } from "node:zlib";
+import { check, contrastProblems, contrastRatio, hostProblems, inHostBuild, moduleImports, openChecks, parseColor, scriptProblems } from "../check.mjs";
 import { loadConfig, sync } from "../sync.mjs";
 
 const HEAD = `<title>Home</title><meta name="description" content="A page.">
@@ -318,4 +319,161 @@ test("on a clientCms site, check.mjs passes without checking in a host build and
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- Astro builds: sitemap-index.xml, and island JS in the page budget ----
+
+const astroPage = (path, extra = "") =>
+  `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><link rel="canonical" href="https://example.com${path}"></head><body><h1>T</h1>${extra}</body></html>`;
+const urlset = (...locs) => `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${locs.map((l) => `<url><loc>${l}</loc></url>`).join("")}</urlset>`;
+const sitemapIndex = (...locs) => `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${locs.map((l) => `<sitemap><loc>${l}</loc></sitemap>`).join("")}</sitemapindex>`;
+const ASTRO = { config: { built: true }, robots: "User-agent: *\nSitemap: https://example.com/sitemap-index.xml\n" };
+const astro = (files, extra = {}) => run({ ...ASTRO, ...extra, config: { ...ASTRO.config, ...extra.config }, files: { "site/b/index.html": astroPage("/b/"), ...files } });
+
+test("sitemap-index.xml: an index that lists two sitemap files passes when they list every page", () => {
+  const files = {
+    "site/sitemap-index.xml": sitemapIndex("https://example.com/sitemap-0.xml", "https://example.com/sitemap-1.xml"),
+    "site/sitemap-0.xml": urlset("https://example.com/"),
+    "site/sitemap-1.xml": urlset("https://example.com/b/"),
+  };
+  const { problems, warnings } = astro(files);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(warnings, []);
+});
+
+test("sitemap-index.xml: a missing page, an extra URL, and a noSitemap page listed all fail, labeled by file", () => {
+  const files = {
+    "site/404.html": astroPage("/404.html"),
+    "site/sitemap-index.xml": sitemapIndex("https://example.com/sitemap-0.xml", "https://example.com/sitemap-1.xml"),
+    "site/sitemap-0.xml": urlset("https://example.com/"),
+    "site/sitemap-1.xml": urlset("https://example.com/gone/", "https://example.com/404.html"),
+  };
+  const { problems } = astro(files);
+  assert.ok(has(problems, /^sitemap-index\.xml: missing https:\/\/example\.com\/b\/$/), problems.join("\n"));
+  assert.ok(has(problems, /^sitemap-1\.xml: lists https:\/\/example\.com\/gone\/, which isn't a page that should be indexed/), problems.join("\n"));
+  assert.ok(has(problems, /^sitemap-1\.xml: lists https:\/\/example\.com\/404\.html/), problems.join("\n"));
+  assert.equal(problems.length, 3, problems.join("\n"));
+});
+
+test("sitemap-index.xml: a listed sitemap file that doesn't exist, or is on another host, fails", () => {
+  const files = {
+    "site/sitemap-index.xml": sitemapIndex("https://example.com/sitemap-0.xml", "https://example.com/sitemap-9.xml", "https://elsewhere.example/sitemap-0.xml"),
+    "site/sitemap-0.xml": urlset("https://example.com/", "https://example.com/b/"),
+  };
+  const { problems } = astro(files);
+  assert.ok(has(problems, /^sitemap-index\.xml: lists https:\/\/example\.com\/sitemap-9\.xml, which doesn't exist/), problems.join("\n"));
+  assert.ok(has(problems, /^sitemap-index\.xml: lists https:\/\/elsewhere\.example\/sitemap-0\.xml, which isn't on https:\/\/example\.com/), problems.join("\n"));
+  assert.equal(problems.length, 2, problems.join("\n"));
+});
+
+test("sitemap URLs: the home page matches with or without a slash; /b and /b/ are different pages", () => {
+  const files = (home, b) => ({
+    "site/sitemap-index.xml": sitemapIndex("https://example.com/sitemap-0.xml"),
+    "site/sitemap-0.xml": urlset(home, b),
+  });
+  assert.deepEqual(astro(files("https://example.com", "https://example.com/b/")).problems, []);
+  assert.deepEqual(astro(files("https://EXAMPLE.com/", "https://example.com/b/"), { config: { siteUrl: "https://example.com/" } }).problems, []);
+  const { problems } = astro(files("https://example.com/", "https://example.com/b"));
+  assert.ok(has(problems, /missing https:\/\/example\.com\/b\/$/), problems.join("\n"));
+  assert.ok(has(problems, /lists https:\/\/example\.com\/b, which isn't/), problems.join("\n"));
+});
+
+test("sitemap URLs: entities and CDATA in <loc> are read as the URL they stand for", () => {
+  const files = {
+    "site/a&b/index.html": astroPage("/a&b/"),
+    "site/sitemap-index.xml": sitemapIndex("https://example.com/sitemap-0.xml"),
+    "site/sitemap-0.xml": urlset("https://example.com/", "<![CDATA[https://example.com/b/]]>", "https://example.com/a&amp;b/"),
+  };
+  assert.deepEqual(astro(files).problems, []);
+});
+
+test("a built site with siteUrl and no sitemap warns but doesn't fail", () => {
+  const { problems, warnings } = astro({}, { robots: "User-agent: *\n" });
+  assert.deepEqual(problems, []);
+  assert.ok(has(warnings, /no sitemap\.xml or sitemap-index\.xml/), warnings.join("\n"));
+});
+
+test("moduleImports finds static imports and leaves out dynamic ones", () => {
+  const code = `import"./a.js";import{x as y}from"./b.js";export*from"./c.js";export{z}from'./d.js';
+import def, { q } from "/e.js";
+import * as ns from "../f.mjs";
+const lazy = () => import("./no1.js");
+const u = import.meta.url;
+export const s = "./no2.js";
+// import "./no3.js"
+/* import "./no4.js" */
+const t = "import './no5.js'";
+import "bare-package";`;
+  assert.deepEqual(moduleImports(code), ["./a.js", "./b.js", "./c.js", "./d.js", "/e.js", "../f.mjs", "bare-package"]);
+});
+
+// Incompressible text, so each file's gzipped size is clearly visible in the total.
+const noise = (seed, n = 3000) => {
+  let x = seed, s = "";
+  for (let i = 0; i < n; i++) s += String.fromCharCode(33 + ((x = (x * 1103515245 + 12345) % 2147483648) % 90));
+  return `/*${s.replace(/\*\//g, "")}*/`;
+};
+const gz = (text) => gzipSync(Buffer.from(text), { level: 9 }).length;
+const island = (attrs, client = "load") => `<astro-island uid="u" ${attrs} component-export="default" props="{}" ssr client="${client}" opts="{&quot;name&quot;:&quot;C&quot;}"></astro-island>`;
+
+/** Runs the same site with a budget just over and just under `bytes`; the first must pass the budget and the second fail it. */
+function assertCounted(site, bytes) {
+  const over = run({ ...site, config: { ...site.config, sizeBudgetKB: { default: (bytes + 1) / 1024 } } });
+  assert.ok(!has(over.problems, /budget/), `expected ${bytes} B to fit:\n${over.problems.join("\n")}`);
+  const under = run({ ...site, config: { ...site.config, sizeBudgetKB: { default: (bytes - 1) / 1024 } } });
+  assert.ok(has(under.problems, /KB gzipped \(HTML \+ CSS, scripts, islands and their imports\) is over/), `expected ${bytes} B not to fit:\n${under.problems.join("\n")}`);
+}
+
+const ISLAND_FILES = {
+  "site/_astro/A.js": `import"./shared.js";import{r}from"./runtime.js";${noise(1)}`,
+  "site/_astro/B.js": `import{r}from"./runtime.js";${noise(2)}`,
+  "site/_astro/client.js": `import{r as e}from"./runtime.js";${noise(3)}`,
+  "site/_astro/runtime.js": `import"./shared.js";export const r=1;${noise(4)}`,
+  "site/_astro/shared.js": `import{r}from"./runtime.js";export const s=1;${noise(5)}`,
+  "site/_astro/lazy.js": noise(6),
+};
+
+test("sizeBudgetKB counts each island's files and their imports once, through loops, for every directive", () => {
+  const body = BODY +
+    island('component-url="/_astro/A.js" renderer-url="/_astro/client.js"') +
+    island('component-url="https://example.com/_astro/B.js" renderer-url="/_astro/client.js"', "visible") +
+    island('component-url="/_astro/A.js" renderer-url="/_astro/client.js"', "only") +
+    `<button>static component, no island</button><script type="module">const l = () => import("/_astro/lazy.js");</script>`;
+  const site = { body, files: ISLAND_FILES, config: { allowedHosts: undefined, moduleScripts: false } };
+  const html = `<!doctype html><html lang="en"><head>${HEAD}</head><body>${body}</body></html>`;
+  const files = ["site/_astro/A.js", "site/_astro/B.js", "site/_astro/client.js", "site/_astro/runtime.js", "site/_astro/shared.js"].map((f) => ISLAND_FILES[f]);
+  assertCounted(site, gz(html) + gz(CSS) + gz('document.querySelector("h1");') + files.reduce((n, f) => n + gz(f), 0));
+});
+
+test("sizeBudgetKB follows imports from a page's module scripts, inline ones included, but not dynamic import()", () => {
+  const js = `import{s}from"./lib.js";${noise(7)}`;
+  const inline = `<script type="module">import "/js/inl.js"; const l = () => import("/js/lazy.js");</script>`;
+  const extra = { "site/js/lib.js": `export const s=1;${noise(8)}`, "site/js/inl.js": noise(9), "site/js/lazy.js": noise(10) };
+  const body = BODY + inline;
+  const site = { body, js, files: extra, config: { allowedHosts: undefined } };
+  const html = `<!doctype html><html lang="en"><head>${HEAD}</head><body>${body}</body></html>`;
+  assertCounted(site, gz(html) + gz(CSS) + gz(js) + gz(extra["site/js/lib.js"]) + gz(extra["site/js/inl.js"]));
+});
+
+test("a missing island file or a missing import fails with a clear message, even without a budget", () => {
+  const body = BODY + island('component-url="/_astro/Gone.js" renderer-url="/_astro/client.js"') + island('component-url="/_astro/A.js" before-hydration-url="/_astro/before.js"');
+  const files = { ...ISLAND_FILES, "site/_astro/A.js": `import"./missing.js";${noise(1)}`, "site/other/index.html": astroPage("/other/", island('component-url="/_astro/A.js"')) };
+  const { problems } = run({ body, files, config: { sizeBudgetKB: undefined, allowedHosts: undefined } });
+  assert.ok(has(problems, /^index\.html: <astro-island component-url> points at a missing file: \/_astro\/Gone\.js$/), problems.join("\n"));
+  assert.ok(has(problems, /^index\.html: <astro-island before-hydration-url> points at a missing file: \/_astro\/before\.js$/), problems.join("\n"));
+  assert.equal(problems.filter((p) => /^_astro\/A\.js: imports \.\/missing\.js, which doesn't exist$/.test(p)).length, 1, problems.join("\n"));
+  assert.equal(problems.filter((p) => /Gone\.js/.test(p)).length, 1, problems.join("\n"));
+});
+
+test("an import must name a real file exactly: no folder index or .html fallback", () => {
+  const js = `import "./lib"; import "/js/page";`;
+  const files = { "site/js/lib/index.html": "<p>", "site/js/page.html": "<p>" };
+  const { problems } = run({ js, files, config: { allowedHosts: undefined, skipPages: ["js/"] } });
+  assert.ok(has(problems, /^js\/app\.js: imports \.\/lib, which doesn't exist$/), problems.join("\n"));
+  assert.ok(has(problems, /^js\/app\.js: imports \/js\/page, which doesn't exist$/), problems.join("\n"));
+});
+
+test("an inline module script's missing import fails on its page", () => {
+  const { problems } = run({ body: BODY + `<script type="module">import "/js/nope.js";</script>`, config: { allowedHosts: undefined } });
+  assert.ok(has(problems, /^index\.html: inline <script type="module"> imports \/js\/nope\.js, which doesn't exist$/), problems.join("\n"));
 });
