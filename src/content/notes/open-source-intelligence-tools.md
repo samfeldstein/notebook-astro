@@ -24,7 +24,7 @@ updated: 2025-05-30
 
 - [Epieos](https://epieos.com/)
 - [Whatsmyname](https://whatsmyname.app)
-- [UserSearch](https://usersearch.org)
+- [UserSearch](https://usersearch.com/)
 - [Namechk](https://namechk.com)
 - [Userhunt ](https://userhunt.co)
 - [InstantUsername](https://instantusername.com)
